@@ -3238,8 +3238,8 @@
       "executable": false
     },
     "distribution/start-local.cjs": {
-      "bytes": 2807,
-      "sha256": "7d8c5006216c1839fcf40daf6a5f521613746062f7a7a71b5512e4e11618020b",
+      "bytes": 3046,
+      "sha256": "19b8d8c26841ab9dc7703d6780cebf697477862f8b3b5fb6d515e74495cb72ef",
       "executable": false
     },
     "distribution/store-releases.json": {
@@ -3263,8 +3263,8 @@
       "executable": false
     },
     "docs/LAN-PANEL.md": {
-      "bytes": 2119,
-      "sha256": "1ac373238f29a422c75b44645e83911893ef764ca182b23cd62ff59e641e3f12",
+      "bytes": 2548,
+      "sha256": "f59cf58359861d39e3c6a68a112a0d3541caafcbc54482c54b3dcab90698f835",
       "executable": false
     },
     "docs/LAYEREDFS-VALIDATION.json": {

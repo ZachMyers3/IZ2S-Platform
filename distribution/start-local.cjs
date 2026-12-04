@@ -29,7 +29,7 @@ async function launch(root, {node = process.execPath, args = [], env = process.e
         const response=await fetcher(url.origin+'/health',{signal:AbortSignal.timeout(1500)});
         const health=await response.json();
         if(response.ok&&!health.closing&&health.pid===saved.pid&&health.edition===edition&&health.preview===preview)
-          return {pid:saved.pid,url:saved.url};
+          return {pid:saved.pid,url:saved.url,tunnelUrl:saved.tunnelUrl,bindHost:saved.bindHost,publicHost:saved.publicHost};
       } catch {}
       if(exited)break;
       await sleep(200);
@@ -39,6 +39,10 @@ async function launch(root, {node = process.execPath, args = [], env = process.e
   } finally {fs.closeSync(log);}
 }
 if(require.main===module)launch(path.resolve(__dirname,'..'),{args:process.argv.slice(2)})
-  .then(()=>console.log('IZ2S panel is ready.'))
+  .then(result=>{
+    console.log('IZ2S panel is ready.');
+    if(result?.url)console.log(result.url);
+    if(result?.tunnelUrl&&result.tunnelUrl!==result.url)console.log('SSH tunnel: '+result.tunnelUrl);
+  })
   .catch(error=>{console.error(error.message);process.exitCode=1;});
 module.exports={launch};

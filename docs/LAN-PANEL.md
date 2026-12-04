@@ -51,6 +51,18 @@ sudo ufw enable
 ./start.sh --no-open
 ```
 
+The launcher prints the panel URL with its `#` token. If you already started it, read the saved URL:
+
+```sh
+python3 -c 'import json; print(json.load(open("data/state/window.json"))["url"])'
+```
+
+Or check the startup log:
+
+```sh
+tail -n 20 data/state/startup.log
+```
+
 6. Confirm locally:
 
 ```sh
@@ -58,6 +70,8 @@ curl -H "Host: 192.168.1.50:39540" http://192.168.1.50:39540/health
 ```
 
 7. On another LAN machine, open the printed URL, including the `#` token. Startup also prints an SSH tunnel URL when the public host is not loopback.
+
+If you still see only `127.0.0.1` in the URL, set `panelBindHost` / `panelPublicHost` (or the env vars above) and restart with `./start.sh --no-open --restart`.
 
 ## Security notes
 
