@@ -346,7 +346,12 @@ globalThis.IZ2S_WORKSPACE = {create({document,api,notice,onSelect,invoke,storage
   }
   function validateRecord(record) {
     if(!record||!/^[-a-z0-9]{1,80}$/.test(record.id))throw Error('Invalid module tab');
-    const url=new URL(record.url);if(url.protocol!=='http:'||url.hostname!=='127.0.0.1'||url.username||url.password)throw Error('Module interface must be local');
+    const url=new URL(record.url);
+    if(url.protocol!=='http:'||url.username||url.password)throw Error('Module interface must be local');
+    if(url.hostname==='127.0.0.1')return;
+    const id=record.backendId||record.id;
+    if(url.origin===location.origin&&(url.pathname==='/modules/'+id+'/'||url.pathname==='/modules/'+id))return;
+    throw Error('Module interface must be local');
   }
   function openRequest(record,force=false) {
     validateRecord(record);
@@ -544,6 +549,8 @@ if (new URLSearchParams(location.search).get('ui-preview') === 'files') {
 const $ = (id) => document.getElementById(id),
   key = location.hash.slice(1),
   selection = new Set();
+if (/^[a-f0-9]{48}$/.test(key))
+  document.cookie = 'iz-panel-key=' + encodeURIComponent(key) + '; Path=/; SameSite=Strict';
 const viewTitles = Object.freeze({setup:'Install and launch', apps:'App library', history:'Attempts', faq:'FAQ'});
 let homeView = 'setup', workspaceView = {id:'home'};
 function viewFromUrl() {
@@ -1515,7 +1522,8 @@ function renderLibrary() {
   const url = state.streamUrl;
   try {
     const u = new URL(url);
-    if (u.hostname !== '127.0.0.1' || u.protocol !== 'http:') throw Error();
+    if (u.protocol !== 'http:' || u.username || u.password) throw Error();
+    if (u.hostname !== '127.0.0.1' && u.origin !== location.origin) throw Error();
     $('stream-link').href = url;
     $('stream-link').hidden = !state.connected;
     $('stream-link').onclick=async event=>{event.preventDefault();try{if(!workspaceReady)throw Error('Reopen IZ2S to enable module tabs.');const result=await api('/api/workspace/attach',{url});workspace.openRequest(result.tab,true);}catch(error){notice(error.message);}};

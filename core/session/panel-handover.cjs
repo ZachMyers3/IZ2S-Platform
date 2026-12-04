@@ -123,7 +123,9 @@ async function stopPanel({pid, owner, root, inspect = inspectOwner,
   if (process.platform === 'win32') {
     const state = JSON.parse(await fs.readFile(path.join(owner.root,'data/state/window.json'),'utf8'));
     const url = new URL(state.url);
-    if (state.pid !== pid || url.hostname !== '127.0.0.1' || !/^[a-f0-9]{48}$/.test(url.hash.slice(1)))
+    const host = await readPanelHost(owner.root);
+    if (state.pid !== pid || !require('../panel-host.cjs').isAllowedPanelHostname(url.hostname, host) ||
+        !/^[a-f0-9]{48}$/.test(url.hash.slice(1)))
       throw Error('Panel launch identity changed; automatic termination refused.');
     const response = await fetch(url.origin+'/api/platform/shutdown', {method:'POST',
       headers:{'x-iz-key':url.hash.slice(1),origin:url.origin,'content-type':'application/json'},
@@ -195,7 +197,7 @@ async function stopPanel({pid, owner, root, inspect = inspectOwner,
   return {forced: true};
 }
 
-async function findStoredOwner({root, port, inspect = inspectOwner}) {
+async function findStoredOwner({root, port, inspect = inspectOwner, host}) {
   const candidates = new Set([path.resolve(root)]);
   for (const entry of await fs.readdir(path.dirname(root), {withFileTypes: true}))
     if (entry.isDirectory() && /^iz2s-platform(?:-run\d+)?$/.test(entry.name))
@@ -204,7 +206,8 @@ async function findStoredOwner({root, port, inspect = inspectOwner}) {
     try {
       const state = JSON.parse(await fs.readFile(path.join(candidate, 'data/state/window.json'), 'utf8'));
       const url = new URL(state.url);
-      if (state.preview || url.hostname !== '127.0.0.1' || Number(url.port) !== port) continue;
+      const allowed = await readPanelHost(candidate, host);
+      if (state.preview || !require('../panel-host.cjs').isAllowedPanelHostname(url.hostname, allowed) || Number(url.port) !== port) continue;
       const owner = await inspect(state.pid);
       if (owner && path.resolve(owner.root) === candidate && owner.version === state.version)
         return {pid: state.pid, owner};
@@ -213,19 +216,19 @@ async function findStoredOwner({root, port, inspect = inspectOwner}) {
   return null;
 }
 
-async function occupiedPort(port){
+async function occupiedPort(port, host){
   let owner='';
+  const bind = host?.bindHost || '127.0.0.1';
   try{
     const {stdout}=await promisify(execFile)('ss',['-H','-ltnp','sport = :'+port],{timeout:1200});
-    const line=stdout.split('\n').find(row=>/127\.0\.0\.1:|0\.0\.0\.0:|\*:/u.test(row)&&row.includes('users:'));
+    const line=stdout.split('\n').find(row=>/127\.0\.0\.1:|0\.0\.0\.0:|\*:|[0-9.]+:/u.test(row)&&row.includes('users:'));
     const match=line?.match(/users:\(\("([^"]+)",pid=(\d+)/);
     if(match)owner=' ('+match[1]+', PID '+match[2]+')';
   }catch{/* The OS can hide the listener owner. */}
-  return Error('127.0.0.1:'+port+' is already in use'+owner+'. IZ2S could not start.');
+  return Error(bind+':'+port+' is already in use'+owner+'. IZ2S could not start.');
 }
 
-async function waitForIdle({root,port,pid,timeout=30000}){
-  const origin='http://127.0.0.1:'+port;
+async function waitForIdle({root,port,pid,timeout=30000,host}){
   const state=JSON.parse(await fs.readFile(path.join(root,'data/state/window.json'),'utf8').catch(error=>{
     if(error.code==='ENOENT')return '{}';
     throw error;
@@ -234,6 +237,10 @@ async function waitForIdle({root,port,pid,timeout=30000}){
     if(error.code==='ENOENT')return '{}';
     throw error;
   }));
+  const allowed = await readPanelHost(root, host);
+  const origin = state.url && require('../panel-host.cjs').isAllowedPanelHostname(new URL(state.url).hostname, allowed)
+    ? new URL(state.url).origin
+    : require('../panel-host.cjs').originFor(allowed.publicHost || '127.0.0.1', port);
   const token=state.pid===pid?new URL(state.url).hash.slice(1):saved.token;
   if(!/^[a-f0-9]{48}$/.test(token||''))throw Error('Could not verify that the preceding panel is idle.');
   const read=async url=>{
@@ -260,16 +267,32 @@ async function waitForIdle({root,port,pid,timeout=30000}){
   }
 }
 
-async function handover({ root, port, probe = async () => {
-  try {
-    const response = await fetch('http://127.0.0.1:' + port + '/health', { signal: AbortSignal.timeout(1500) });
-    if (!response.ok) return null;
-    return await response.json();
-  } catch { return null; }
-}, inspect = inspectOwner, find = findStoredOwner, stop = stopPanel,
+async function readPanelHost(root, host) {
+  if (host) return host;
+  const profile = JSON.parse(await fs.readFile(path.join(root,'panel/profile.json'),'utf8').catch(error => {
+    if (error.code === 'ENOENT') return '{}';
+    throw error;
+  }));
+  return require('../panel-host.cjs').resolvePanelHost(profile);
+}
+
+async function handover({ root, port, host, probe, inspect = inspectOwner, find = findStoredOwner, stop = stopPanel,
 restart = false, edition, idle = waitForIdle, ...options }) {
+  const allowed = await readPanelHost(root, host);
+  probe ||= async () => {
+    const origins = [...require('../panel-host.cjs').allowedOrigins(
+      require('../panel-host.cjs').allowedHosts(allowed, port), port)];
+    for (const origin of origins) {
+      try {
+        const response = await fetch(origin + '/health', { signal: AbortSignal.timeout(1500) });
+        if (!response.ok) continue;
+        return await response.json();
+      } catch {}
+    }
+    return null;
+  };
   const health = await probe();
-  const stored = health ? null : await find({root, port, inspect});
+  const stored = health ? null : await find({root, port, inspect, host: allowed});
   if (!health && !stored) return false;
   const pid = health?.pid ?? stored.pid;
   const owner = stored?.owner ?? await inspect(pid);
@@ -280,7 +303,7 @@ restart = false, edition, idle = waitForIdle, ...options }) {
   if(!sameRoot&&owner.edition!==edition&&!['RUN24','0.3.0','0.3.1'].includes(owner.edition))
     throw Error('Port '+port+' belongs to '+(owner.edition||'another panel')+' (PID '+pid+'). Close it before starting this panel.');
   if (sameRoot && !restart) return false;
-  if(!sameRoot)await idle({root:owner.root,port,pid,timeout:options.timeout});
+  if(!sameRoot)await idle({root:owner.root,port,pid,timeout:options.timeout,host:allowed});
   console.log('Stopping the preceding IZ2S Platform panel before starting this release.');
   // Forced recovery is restricted to this installation's verified owner.
   // A different installation must be idle and complete graceful shutdown.

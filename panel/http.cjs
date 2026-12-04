@@ -4,6 +4,8 @@ const http = require('node:http'),
   crypto = require('node:crypto');
 const { redact } = require('../core/session/ledger.cjs');
 const repositoryApps = require('../core/packages/repository-apps.cjs');
+const panelHost = require('../core/panel-host.cjs');
+const moduleProxy = require('../core/module-proxy.cjs');
 async function createWindowServer({
   root,
   manager,
@@ -14,6 +16,7 @@ async function createWindowServer({
   coreSdStore,
   openRpcPage = require('../core/rpc-browser.cjs').open,
   workspace = require('../core/workspace.cjs'),
+  host = panelHost.resolvePanelHost(require('./profile.json')),
 }) {
   if (!Number.isFinite(stateReadTimeoutMs) || stateReadTimeoutMs <= 0)
     throw Error('Status read timeout must be positive');
@@ -134,17 +137,30 @@ async function createWindowServer({
     }
     return JSON.parse(Buffer.concat(chunks).toString() || '{}');
   }
+  function publicTab(tab) {
+    return panelHost.rewriteModuleUrl(tab, host, actualPort);
+  }
+  function publicTabs(tabs) {
+    return panelHost.rewriteModuleTabs(tabs, host, actualPort);
+  }
+  function withPublicTab(value) {
+    if (!value || typeof value !== 'object') return value;
+    if (value.tab) return {...value, tab: publicTab(value.tab)};
+    return value;
+  }
   async function handleRequest(req, res) {
     res.setHeader('cache-control', 'no-store');
     res.setHeader('x-content-type-options', 'nosniff');
     res.setHeader('referrer-policy', 'no-referrer');
     res.setHeader(
       'content-security-policy',
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src http://127.0.0.1:*; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
     );
-    const origin = 'http://127.0.0.1:' + actualPort;
+    const hosts = panelHost.allowedHosts(host, actualPort);
+    const origins = panelHost.allowedOrigins(hosts, actualPort);
+    const origin = panelHost.originFor(host.publicHost, actualPort);
     try {
-      if (req.headers.host !== '127.0.0.1:' + actualPort)
+      if (!hosts.has(req.headers.host))
         return reply(res, 403, { error: 'Use the local application address' });
       const url = new URL(req.url, origin);
       if (await require('../language/server.cjs').serve(req, res)) return;
@@ -158,6 +174,8 @@ async function createWindowServer({
           preview: manager.preview === true,
           closing,
           handoverProtocol: 1,
+          bindHost: host.bindHost,
+          publicHost: host.publicHost,
         });
       if (req.method === 'GET' && url.pathname === '/') {
         const html = await fs.readFile(path.join(root, 'panel/ui/panel.html'), 'utf8');
@@ -181,7 +199,14 @@ async function createWindowServer({
         const [file,type] = blitAssets[url.pathname];
         return await sendFile(res,path.join(root,'modules/BlitBun/server/lib',file),{'content-type':type});
       }
-      if (req.headers['x-iz-key'] !== token)
+      if (moduleProxy.modulePath(url)) {
+        if (!panelHost.panelAuthorized(req, token))
+          return reply(res, 403, {
+            error: 'Reopen the application using its launch link',
+          });
+        if (await moduleProxy.handleModuleProxy(req, res, {root, url, workspace})) return;
+      }
+      if (!panelHost.panelAuthorized(req, token))
         return reply(res, 403, {
           error: 'Reopen the application using its launch link',
         });
@@ -248,7 +273,7 @@ async function createWindowServer({
         const view = url.searchParams.get('view'), open = url.searchParams.get('open') === '1';
         const readTool = () => corePanel.pcTool(view, fetch, {preview:manager.preview,root,out:coreOut,open});
         const tool = view === 'files' && open && !manager.preview ? await changeLauncherFiles(readTool) : await readTool();
-        return reply(res, 200, tool);
+        return reply(res, 200, withPublicTab(tool));
       }
       if(req.method==='GET'&&url.pathname==='/api/iz2s-core/ftp/status'){
         const files=require('../engines/iz2s-core/tools/pc-link-files.cjs');
@@ -277,10 +302,10 @@ async function createWindowServer({
       if (req.method === 'GET' && url.pathname === '/api/workspace') {
         if(manager.preview)return reply(res,200,{tabs:[]});
         const current=lastSnapshot&&Date.now()-lastSnapshot.at<1500?lastSnapshot.value:await snapshot();
-        return reply(res,200,{tabs:await workspace.visible(root,{active:current.active,connected:current.connected})});
+        return reply(res,200,{tabs:publicTabs(await workspace.visible(root,{active:current.active,connected:current.connected}))});
       }
       if (req.method !== 'POST') return reply(res, 404, { error: 'Not found' });
-      if (req.headers.origin !== origin)
+      if (!origins.has(req.headers.origin))
         return reply(res, 403, {
           error: 'The request must come from this application',
         });
@@ -361,7 +386,7 @@ async function createWindowServer({
       if(url.pathname==='/api/iz2s-core/ftp/open'){
         if(manager.preview)return reply(res,403,{error:'Preview cannot connect to the console.'});
         const files = require('../engines/iz2s-core/tools/pc-link-files.cjs');
-        return reply(res,200,await changeLauncherFiles(() => files.openFtp(root,{host:body.host,hosts:()=>require('../engines/iz2s-core/tools/pc-link-service.cjs').consoleAddresses(coreOut)},{panelUrl:origin})));
+        return reply(res,200,withPublicTab(await changeLauncherFiles(() => files.openFtp(root,{host:body.host,hosts:()=>require('../engines/iz2s-core/tools/pc-link-service.cjs').consoleAddresses(coreOut)},{panelUrl:origin}))));
       }
       if(url.pathname.startsWith('/api/iz2s-core/media/')){
         if(manager.preview)return reply(res,403,{error:'Preview cannot share a PC source.'});
@@ -472,37 +497,37 @@ async function createWindowServer({
           const tab = await workspace.register(root,{id:'settings-'+body.id,
             title:module.descriptor.name+' · Settings',url:result.url,moduleId:body.id,kind:'settings',ownerPid:process.pid,
             sessionId:undefined});
-          return {...result,tab};
+          return withPublicTab({...result,tab});
         }
         if (url.pathname === '/api/workspace/stop') {
           if(manager.preview)throw Error('Preview cannot stop modules');
-          return workspace.stop(root,body.id);
+          return withPublicTab(await workspace.stop(root,body.id));
         }
         if (url.pathname === '/api/workspace/attach') {
           if(manager.preview)throw Error('Preview cannot open session modules');
-          return require('../core/session-workspace.cjs').attach(root,body.url);
+          return withPublicTab(await require('../core/session-workspace.cjs').attach(root,body.url));
         }
         if (url.pathname === '/api/workspace/open') {
           if(manager.preview)throw Error('Preview cannot start modules');
-          if (body.id === 'files') return openRpcPage(root,{});
+          if (body.id === 'files') return withPublicTab(await openRpcPage(root,{}));
           const previous=(await workspace.list(root)).find(tab=>tab.id===body.id);
           if (!previous) throw Error('Unknown tool');
           if (previous.kind==='settings') {
             const current=await snapshot();
             const result=await require('../core/module-settings.cjs').open(root,previous.moduleId);
-            return {ok:true,tab:await workspace.register(root,{...previous,url:result.url,automatic:false,requestId:undefined,
-              ownerPid:process.pid,panelInstance:undefined,sessionId:undefined})};
+            return withPublicTab({ok:true,tab:await workspace.register(root,{...previous,url:result.url,automatic:false,requestId:undefined,
+              ownerPid:process.pid,panelInstance:undefined,sessionId:undefined})});
           }
           if(previous.state!=='running'){
-            if(previous.controlUrl)return require('../core/session-workspace.cjs').request(previous.controlUrl,'start',previous.moduleId);
+            if(previous.controlUrl)return withPublicTab(await require('../core/session-workspace.cjs').request(previous.controlUrl,'start',previous.moduleId));
             const module=await require('../core/modules.cjs').read(root,previous.moduleId);
             if(module.descriptor.switch)throw Error('Start this module on the console.');
             await require('../core/host-modules.cjs').start(root,previous.moduleId);
             const started=(await workspace.list(root)).find(tab=>tab.id===body.id);
             if(started?.state!=='running')throw Error('The module started but its interface is not ready. Open its module tab.');
-            return {ok:true,tab:started};
+            return withPublicTab({ok:true,tab:started});
           }
-          return {ok:true,tab:await workspace.register(root,{...previous,automatic:false,requestId:undefined})};
+          return withPublicTab({ok:true,tab:await workspace.register(root,{...previous,automatic:false,requestId:undefined})});
         }
         if (url.pathname === '/api/module/start') {
           if (manager.preview) throw Error('Preview cannot execute modules');
@@ -591,16 +616,22 @@ async function createWindowServer({
   });
   await new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(port, '127.0.0.1', () => {
+    server.listen(port, host.bindHost, () => {
       actualPort = server.address().port;
       resolve();
     });
   });
+  const url = panelHost.panelUrl(host, actualPort, token);
+  const tunnelUrl = host.publicHost === '127.0.0.1'
+    ? url
+    : panelHost.originFor('127.0.0.1', actualPort) + '/#' + token;
   return {
     server,
     token,
+    host,
     setShutdown: hook => { shutdownHook = hook; },
-    url: 'http://127.0.0.1:' + actualPort + '/#' + token,
+    url,
+    tunnelUrl,
     close: async () => {
       coreController.assertCanClose();
       await blitBrowser.close();await require('../core/module-settings.cjs').close(root);

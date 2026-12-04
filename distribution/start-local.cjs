@@ -20,7 +20,11 @@ async function launch(root, {node = process.execPath, args = [], env = process.e
     while(Date.now()<deadline) {
       try {
         const saved=JSON.parse(await fs.promises.readFile(file,'utf8')),url=new URL(saved.url);
-        if(url.hostname!=='127.0.0.1'||saved.preview!==preview||(restart&&saved.pid!==child.pid))
+        let profile = {};
+        try { profile = JSON.parse(fs.readFileSync(path.join(root,'panel/profile.json'),'utf8')); }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+        const host = require('../core/panel-host.cjs').resolvePanelHost(profile);
+        if(!require('../core/panel-host.cjs').isAllowedPanelHostname(url.hostname, host)||saved.preview!==preview||(restart&&saved.pid!==child.pid))
           throw Error('Different panel instance');
         const response=await fetcher(url.origin+'/health',{signal:AbortSignal.timeout(1500)});
         const health=await response.json();

@@ -1,9 +1,13 @@
 // The panel uses a normal browser window; module UIs belong to its workspace.
 const fs=require('node:fs'),path=require('node:path'),{spawn}=require('node:child_process');
 const {browserCommand}=require('../platform/desktop.cjs');
-function openPanel(url,{env=process.env,launch=spawn,exists=fs.existsSync,main=false,...options}={}) {
+const panelHost=require('../panel-host.cjs');
+function openPanel(url,{env=process.env,launch=spawn,exists=fs.existsSync,main=false,host,...options}={}) {
   const u=new URL(url);
-  if(u.protocol!=='http:'||u.hostname!=='127.0.0.1'||u.username||u.password)throw Error('Invalid local panel URL');
+  const allowed=host || panelHost.resolvePanelHost(
+    JSON.parse(fs.readFileSync(path.join(env.IZ2S_ROOT||env.IZ15_ROOT||path.resolve(__dirname,'../..'),'panel/profile.json'),'utf8')));
+  if(u.protocol!=='http:'||u.username||u.password||!panelHost.isAllowedPanelHostname(u.hostname, allowed))
+    throw Error('Invalid local panel URL');
   if(env.HB_OPEN_PANEL==='0')return false;
   if(!main){
     const session=require('../session-workspace.cjs').current();if(session){session.open(u.href).catch(error=>console.error('Module tab: '+error.message));return true;}

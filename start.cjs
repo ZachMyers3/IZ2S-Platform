@@ -29,6 +29,7 @@ async function main() {
   process.env.HB_BROWSER_PROFILE = path.join(root, 'data/state/browser-profile');
   const { readJson, saveJson } = require('./core/session/ledger.cjs'),
     settings = await readJson(path.join(root, 'panel/profile.json')),
+    host = require('./core/panel-host.cjs').resolvePanelHost(settings),
     node = process.execPath;
   const releaseStartup = preview ? async () => {} : await require('./core/session/panel-start-lock.cjs').acquireStartupLock({root, port: settings.panelPort});
   try {
@@ -52,7 +53,7 @@ async function main() {
   if (running) {
     if (restart) {
       if (!preview) {
-        await require('./core/session/panel-handover.cjs').handover({root, port: settings.panelPort, edition: settings.release, restart: true, force: true, timeout: 8000});
+        await require('./core/session/panel-handover.cjs').handover({root, port: settings.panelPort, edition: settings.release, restart: true, force: true, timeout: 8000, host});
       } else {
       process.kill(previous.pid, 'SIGTERM');
       const deadline = Date.now() + 20000;
@@ -67,14 +68,16 @@ async function main() {
       if (!noOpen)
         require('./core/services/open-panel.cjs').openPanel(previous.url, {
           main: true,
+          host,
           env: { ...process.env, HB_OPEN_PANEL: '1' },
         });
       console.log('IZ2S Platform is already running.');
+      console.log(previous.url);
       return;
     }
   }
   if (!preview && !running)
-    await require('./core/session/panel-handover.cjs').handover({root, port: settings.panelPort, edition: settings.release, restart: true, force: restart, timeout: 8000});
+    await require('./core/session/panel-handover.cjs').handover({root, port: settings.panelPort, edition: settings.release, restart: true, force: restart, timeout: 8000, host});
   if (!preview && !args.includes('--skip-module-publication')) {
     const publication = await require('./sdk/publish-modules.cjs').publish(root);
     await saveJson(path.join(root, 'data/state/module-publish.json'), publication);
@@ -85,7 +88,8 @@ async function main() {
   let previousToken;
   try {
     const old = new URL(previous?.url);
-    if (old.origin === 'http://127.0.0.1:' + settings.panelPort && /^#[a-f0-9]{48}$/.test(old.hash))
+    if (require('./core/panel-host.cjs').isAllowedPanelHostname(old.hostname, host) &&
+        Number(old.port) === settings.panelPort && /^#[a-f0-9]{48}$/.test(old.hash))
       previousToken = old.hash.slice(1);
   } catch {}
   const authFile=path.join(root,preview?'data/state/preview-auth.json':'data/state/panel-auth.json');
@@ -97,14 +101,18 @@ async function main() {
     root,
     manager,
     port: preview ? 0 : settings.panelPort,
+    host,
     ...(previousToken ? { token: previousToken } : {}),
   }).catch(async error=>{
     if(error.code!=='EADDRINUSE')throw error;
-    throw await require('./core/session/panel-handover.cjs').occupiedPort(settings.panelPort);
+    throw await require('./core/session/panel-handover.cjs').occupiedPort(settings.panelPort, host);
   });
   await saveJson(stateFile, {
     pid: process.pid,
     url: window.url,
+    tunnelUrl: window.tunnelUrl,
+    bindHost: host.bindHost,
+    publicHost: host.publicHost,
     preview,
     version: 22,
     started: new Date().toISOString(),
@@ -112,9 +120,12 @@ async function main() {
   });
   console.log('IZ2S Platform');
   console.log(window.url);
+  if (window.tunnelUrl && window.tunnelUrl !== window.url)
+    console.log('SSH tunnel: ' + window.tunnelUrl);
   if (!noOpen)
     require('./core/services/open-panel.cjs').openPanel(window.url, {
       main: true,
+      host,
       env: { ...process.env, HB_OPEN_PANEL: '1' },
     });
   const shutdown = require('./core/session/desktop-shutdown.cjs').createDesktopShutdown({
